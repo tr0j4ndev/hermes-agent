@@ -874,11 +874,22 @@ def _resolve_custom_runtime() -> Tuple[Optional[str], Optional[str], Optional[st
     This covers both env-driven OPENAI_BASE_URL setups and config-saved custom
     endpoints where the base URL lives in config.yaml instead of the live
     environment.
+
+    Important: only return a runtime here when the configured main provider is
+    actually custom/custom:*.  Otherwise auxiliary auto-detect can incorrectly
+    treat unrelated pooled custom endpoints as the active main backend and skip
+    the real configured provider.
     """
+    main_provider = _read_main_provider()
+    if not main_provider or (
+        main_provider != "custom" and not main_provider.startswith("custom:")
+    ):
+        return None, None, None
+
     try:
         from hermes_cli.runtime_provider import resolve_runtime_provider
 
-        runtime = resolve_runtime_provider(requested="custom")
+        runtime = resolve_runtime_provider(requested=main_provider)
     except Exception as exc:
         logger.debug("Auxiliary client: custom runtime resolution failed: %s", exc)
         runtime = None
