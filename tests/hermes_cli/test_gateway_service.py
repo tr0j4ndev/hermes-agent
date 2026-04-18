@@ -166,6 +166,29 @@ class TestGatewayStopCleanup:
 
 
 class TestLaunchdServiceRecovery:
+    def test_get_service_pids_uses_launchctl_list_output_for_profile_service(self, monkeypatch):
+        monkeypatch.setattr(gateway_cli, "is_macos", lambda: True)
+        monkeypatch.setattr(gateway_cli, "supports_systemd_services", lambda: False)
+        monkeypatch.setattr(gateway_cli, "get_launchd_label", lambda: "ai.hermes.gateway-xuangu")
+
+        def fake_run(cmd, capture_output=False, text=False, timeout=None, **kwargs):
+            assert cmd == ["launchctl", "list"]
+            return SimpleNamespace(
+                returncode=0,
+                stdout="PID\tStatus\tLabel\n8052\t0\tai.hermes.gateway-xuangu\n",
+                stderr="",
+            )
+
+        monkeypatch.setattr(gateway_cli.subprocess, "run", fake_run)
+
+        assert gateway_cli._get_service_pids() == {8052}
+
+    def test_find_gateway_pids_detects_service_pid_for_profile_home(self, monkeypatch):
+        monkeypatch.setattr(gateway_cli, "_get_service_pids", lambda: {8052})
+        monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: Path("/Users/zou/.hermes/profiles/xuangu"))
+
+        assert gateway_cli.find_gateway_pids() == [8052]
+
     def test_get_restart_drain_timeout_prefers_env_then_config_then_default(self, monkeypatch):
         monkeypatch.delenv("HERMES_RESTART_DRAIN_TIMEOUT", raising=False)
         monkeypatch.setattr(gateway_cli, "read_raw_config", lambda: {})
