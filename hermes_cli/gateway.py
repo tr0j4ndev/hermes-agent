@@ -102,11 +102,10 @@ def _get_service_pids() -> set:
         try:
             label = get_launchd_label()
             result = subprocess.run(
-                ["launchctl", "list", label],
+                ["launchctl", "list"],
                 capture_output=True, text=True, timeout=5,
             )
             if result.returncode == 0:
-                # Output: "PID\tStatus\tLabel" header, then one data line
                 for line in result.stdout.strip().splitlines():
                     parts = line.split()
                     if len(parts) >= 3 and parts[2] == label:
@@ -202,8 +201,10 @@ def _scan_gateway_pids(exclude_pids: set[int], all_profiles: bool = False) -> li
         "gateway/run.py",
     ]
     current_home = str(get_hermes_home().resolve())
-    current_profile_arg = _profile_arg(current_home)
-    current_profile_name = current_profile_arg.split()[-1] if current_profile_arg else ""
+    env_profile_arg = _profile_arg(current_home)
+    env_profile_name = env_profile_arg.split()[-1] if env_profile_arg else ""
+    service_profile_arg = _profile_arg(os.environ.get("HERMES_HOME")) if os.environ.get("HERMES_HOME") else ""
+    current_profile_name = env_profile_name or (service_profile_arg.split()[-1] if service_profile_arg else "")
 
     def _matches_current_profile(command: str) -> bool:
         if current_profile_name:
@@ -212,6 +213,9 @@ def _scan_gateway_pids(exclude_pids: set[int], all_profiles: bool = False) -> li
                 or f"-p {current_profile_name}" in command
                 or f"HERMES_HOME={current_home}" in command
             )
+
+        if current_home and f"HERMES_HOME={current_home}" in command:
+            return True
 
         if "--profile " in command or " -p " in command:
             return False
