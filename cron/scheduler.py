@@ -827,7 +827,20 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
         # omit a local `model` section to inherit from ~/.hermes/config.yaml.
         _cfg = {}
         try:
-            _cfg = load_config() or {}
+            import yaml as _yaml
+            _cfg_path = _hermes_home / "config.yaml"
+            if _cfg_path.exists():
+                with open(_cfg_path, encoding="utf-8") as _f:
+                    _cfg = _yaml.safe_load(_f) or {}
+                try:
+                    from hermes_cli.config import (
+                        _apply_profile_model_inheritance,
+                        _normalize_root_model_keys,
+                    )
+                    _cfg = _normalize_root_model_keys(_cfg)
+                    _cfg = _apply_profile_model_inheritance(_cfg, _cfg_path) or _cfg
+                except Exception:
+                    logger.debug("cron profile inheritance skipped", exc_info=True)
             _model_cfg = _cfg.get("model", {})
             if not job.get("model"):
                 if isinstance(_model_cfg, str):
@@ -835,7 +848,7 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
                 elif isinstance(_model_cfg, dict):
                     model = _model_cfg.get("default", model)
         except Exception as e:
-            logger.warning("Job '%s': failed to load runtime config, using defaults: %s", job_id, e)
+            logger.warning("Job '%s': failed to load config.yaml, using defaults: %s", job_id, e)
 
         # Apply IPv4 preference if configured.
         try:
