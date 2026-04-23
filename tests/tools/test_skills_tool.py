@@ -691,6 +691,20 @@ class TestFindAllSkillsSecureSetup:
 
 
 class TestSkillViewPrerequisites:
+    def test_skill_view_uses_current_hermes_home_when_env_changes(
+        self, tmp_path, monkeypatch
+    ):
+        dynamic_home = tmp_path / "dynamic-home"
+        skills_dir = dynamic_home / "skills"
+        skills_dir.mkdir(parents=True)
+        _make_skill(skills_dir, "dynamic-skill")
+
+        monkeypatch.setenv("HERMES_HOME", str(dynamic_home))
+
+        result = json.loads(skill_view("dynamic-skill"))
+
+        assert result["success"] is True
+        assert result["name"] == "dynamic-skill"
     def test_legacy_prerequisites_expose_required_env_setup_metadata(
         self, tmp_path, monkeypatch
     ):

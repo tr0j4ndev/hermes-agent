@@ -239,6 +239,24 @@ class TestListProfiles:
         assert profiles[0].name == "default"
         assert profiles[0].is_default is True
 
+    def test_named_profile_model_falls_back_to_root_config(self, profile_env):
+        tmp_path = profile_env
+        default_home = tmp_path / ".hermes"
+        (default_home / "config.yaml").write_text(
+            "model:\n  default: root-model\n  provider: custom:root\n",
+            encoding="utf-8",
+        )
+        profile_dir = create_profile("alpha", no_alias=True)
+        (profile_dir / "config.yaml").write_text(
+            "model:\n  default: profile-model\n",
+            encoding="utf-8",
+        )
+
+        profiles = list_profiles()
+        alpha = [p for p in profiles if p.name == "alpha"][0]
+        assert alpha.model == "profile-model"
+        assert alpha.provider == "custom:root"
+
 
 # ===================================================================
 # TestActiveProfile

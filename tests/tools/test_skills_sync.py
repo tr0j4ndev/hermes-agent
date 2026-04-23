@@ -410,6 +410,21 @@ class TestSyncSkills:
             "user_modified": [], "cleaned": [], "total_bundled": 0,
         }
 
+    def test_sync_skills_uses_current_hermes_home_when_env_changes(
+        self, tmp_path, monkeypatch
+    ):
+        bundled = self._setup_bundled(tmp_path)
+        dynamic_home = tmp_path / "dynamic-home"
+        dynamic_home.mkdir()
+
+        monkeypatch.setenv("HERMES_HOME", str(dynamic_home))
+
+        with patch("tools.skills_sync._get_bundled_dir", return_value=bundled):
+            result = sync_skills(quiet=True)
+
+        assert "old-skill" in result["copied"]
+        assert (dynamic_home / "skills" / "old-skill" / "SKILL.md").exists()
+
     def test_failed_copy_does_not_poison_manifest(self, tmp_path):
         """If copytree fails, the skill must NOT be added to the manifest.
 

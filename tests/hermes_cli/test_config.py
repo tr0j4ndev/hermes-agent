@@ -115,6 +115,126 @@ class TestSaveAndLoadRoundtrip:
             assert reloaded["terminal"]["timeout"] == 999
 
 
+class TestProfileModelInheritance:
+    def test_named_profile_inherits_root_model_when_missing(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        root_home = tmp_path / ".hermes"
+        profile_home = root_home / "profiles" / "coder"
+        profile_home.mkdir(parents=True)
+        (root_home / "config.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "model": {
+                        "default": "root-model",
+                        "provider": "custom:root",
+                        "base_url": "https://example.com/v1",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        (profile_home / "config.yaml").write_text(
+            yaml.safe_dump({"display": {"compact": True}}),
+            encoding="utf-8",
+        )
+
+        with patch.dict(os.environ, {"HERMES_HOME": str(profile_home)}):
+            config = load_config()
+
+        assert config["model"]["default"] == "root-model"
+        assert config["model"]["provider"] == "custom:root"
+        assert config["model"]["base_url"] == "https://example.com/v1"
+        assert config["display"]["compact"] is True
+
+    def test_named_profile_model_override_merges_with_root_model(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        root_home = tmp_path / ".hermes"
+        profile_home = root_home / "profiles" / "coder"
+        profile_home.mkdir(parents=True)
+        (root_home / "config.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "model": {
+                        "default": "root-model",
+                        "provider": "custom:root",
+                        "base_url": "https://example.com/v1",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        (profile_home / "config.yaml").write_text(
+            yaml.safe_dump({"model": {"default": "profile-model"}}),
+            encoding="utf-8",
+        )
+
+        with patch.dict(os.environ, {"HERMES_HOME": str(profile_home)}):
+            config = load_config()
+
+        assert config["model"]["default"] == "profile-model"
+        assert config["model"]["provider"] == "custom:root"
+        assert config["model"]["base_url"] == "https://example.com/v1"
+
+    def test_save_config_keeps_inherited_model_out_of_profile_config(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        root_home = tmp_path / ".hermes"
+        profile_home = root_home / "profiles" / "coder"
+        profile_home.mkdir(parents=True)
+        (root_home / "config.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "model": {
+                        "default": "root-model",
+                        "provider": "custom:root",
+                        "base_url": "https://example.com/v1",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        (profile_home / "config.yaml").write_text(
+            yaml.safe_dump({"display": {"compact": True}}),
+            encoding="utf-8",
+        )
+
+        with patch.dict(os.environ, {"HERMES_HOME": str(profile_home)}):
+            config = load_config()
+            config["display"]["streaming"] = True
+            save_config(config)
+
+        saved = yaml.safe_load((profile_home / "config.yaml").read_text(encoding="utf-8"))
+        assert "model" not in saved
+        assert saved["display"]["compact"] is True
+        assert saved["display"]["streaming"] is True
+
+    def test_save_config_persists_only_profile_model_overrides(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        root_home = tmp_path / ".hermes"
+        profile_home = root_home / "profiles" / "coder"
+        profile_home.mkdir(parents=True)
+        (root_home / "config.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "model": {
+                        "default": "root-model",
+                        "provider": "custom:root",
+                        "base_url": "https://example.com/v1",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        (profile_home / "config.yaml").write_text("{}", encoding="utf-8")
+
+        with patch.dict(os.environ, {"HERMES_HOME": str(profile_home)}):
+            config = load_config()
+            config["model"]["default"] = "profile-model"
+            save_config(config)
+
+        saved = yaml.safe_load((profile_home / "config.yaml").read_text(encoding="utf-8"))
+        assert saved["model"] == {"default": "profile-model"}
+
+
 class TestSaveEnvValueSecure:
     def test_save_env_value_writes_without_stdout(self, tmp_path, capsys):
         with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):

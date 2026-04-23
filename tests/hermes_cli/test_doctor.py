@@ -49,6 +49,29 @@ class TestProviderEnvDetection:
         assert not _has_provider_env_config(content)
 
 
+class TestProviderConfigDetection:
+    def test_detects_oauth_provider_from_config(self):
+        config = {"model": {"provider": "openai-codex", "default": "gpt-5.4"}}
+        assert doctor._has_non_env_provider_config(config)
+
+    def test_detects_custom_provider_from_config(self):
+        config = {
+            "model": {"provider": "custom:sub2api", "default": "gpt-5.4"},
+            "custom_providers": [
+                {
+                    "name": "sub2api",
+                    "base_url": "https://example.invalid/v1",
+                    "api_key": "test-key",
+                }
+            ],
+        }
+        assert doctor._has_non_env_provider_config(config)
+
+    def test_openrouter_without_env_or_custom_provider_returns_false(self):
+        config = {"model": {"provider": "openrouter", "default": "anthropic/claude-sonnet-4"}}
+        assert not doctor._has_non_env_provider_config(config)
+
+
 class TestDoctorToolAvailabilityOverrides:
     def test_marks_honcho_available_when_configured(self, monkeypatch):
         monkeypatch.setattr(doctor, "_honcho_is_configured_for_doctor", lambda: True)

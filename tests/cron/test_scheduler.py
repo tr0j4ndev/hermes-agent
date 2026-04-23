@@ -1414,6 +1414,35 @@ class TestBuildJobPromptMissingSkill:
         assert "go" in result
 
 
+class TestBuildJobPromptSeedsBundledSkills:
+    def test_fresh_home_syncs_bundled_skills_before_loading(self, tmp_path, monkeypatch):
+        home = tmp_path / "fresh-home"
+        (home / "cron").mkdir(parents=True)
+
+        bundled = tmp_path / "bundled-skills"
+        skill_dir = bundled / "social-media" / "xurl"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\n"
+            "name: xurl\n"
+            "description: X API skill\n"
+            "---\n\n"
+            "# xurl\n\n"
+            "Follow xurl safely.\n",
+            encoding="utf-8",
+        )
+
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setenv("HERMES_BUNDLED_SKILLS", str(bundled))
+
+        result = _build_job_prompt(
+            {"name": "xurl smoke", "skills": ["xurl"], "prompt": "Check auth"}
+        )
+
+        assert "Follow xurl safely." in result
+        assert (home / "skills" / "social-media" / "xurl" / "SKILL.md").exists()
+
+
 class TestSendMediaViaAdapter:
     """Unit tests for _send_media_via_adapter — routes files to typed adapter methods."""
 

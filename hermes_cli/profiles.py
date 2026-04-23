@@ -281,21 +281,41 @@ class ProfileInfo:
 
 def _read_config_model(profile_dir: Path) -> tuple:
     """Read model/provider from a profile's config.yaml. Returns (model, provider)."""
-    config_path = profile_dir / "config.yaml"
-    if not config_path.exists():
-        return None, None
-    try:
-        import yaml
-        with open(config_path, "r") as f:
-            cfg = yaml.safe_load(f) or {}
+    def _read_yaml_mapping(path: Path) -> dict:
+        if not path.exists():
+            return {}
+        try:
+            import yaml
+            with open(path, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f) or {}
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _extract_model_and_provider(cfg: dict) -> tuple:
         model_cfg = cfg.get("model", {})
+        provider = cfg.get("provider")
         if isinstance(model_cfg, str):
-            return model_cfg, None
+            return model_cfg, provider
         if isinstance(model_cfg, dict):
-            return model_cfg.get("default") or model_cfg.get("model"), model_cfg.get("provider")
-        return None, None
-    except Exception:
-        return None, None
+            return (
+                model_cfg.get("default") or model_cfg.get("model"),
+                model_cfg.get("provider") or provider,
+            )
+        return None, provider
+
+    local_model, local_provider = _extract_model_and_provider(
+        _read_yaml_mapping(profile_dir / "config.yaml")
+    )
+
+    default_home = _get_default_hermes_home()
+    if profile_dir.resolve() == default_home.resolve():
+        return local_model, local_provider
+
+    root_model, root_provider = _extract_model_and_provider(
+        _read_yaml_mapping(default_home / "config.yaml")
+    )
+    return local_model or root_model, local_provider or root_provider
 
 
 def _check_gateway_running(profile_dir: Path) -> bool:

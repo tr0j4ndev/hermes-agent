@@ -88,6 +88,45 @@ def _has_provider_env_config(content: str) -> bool:
     return any(key in content for key in _PROVIDER_ENV_HINTS)
 
 
+def _has_non_env_provider_config(config: dict | None) -> bool:
+    """Return True when config.yaml selects a non-.env-backed provider setup."""
+    if not isinstance(config, dict):
+        return False
+
+    model_cfg = config.get("model")
+    if not isinstance(model_cfg, dict):
+        return False
+
+    provider_name = str(model_cfg.get("provider") or "").strip().lower()
+    if not provider_name:
+        return False
+
+    try:
+        from hermes_cli.auth import PROVIDER_REGISTRY, resolve_provider
+        from hermes_cli.config import get_compatible_custom_providers
+    except Exception:
+        return False
+
+    if provider_name in {"custom", "auto"} or provider_name.startswith("custom:"):
+        custom_providers = get_compatible_custom_providers(config)
+        return any(
+            isinstance(entry, dict)
+            and str(entry.get("base_url") or "").strip()
+            for entry in custom_providers
+        )
+
+    try:
+        resolved_provider = resolve_provider(provider_name)
+    except Exception:
+        return False
+
+    provider_config = PROVIDER_REGISTRY.get(resolved_provider)
+    if provider_config is None:
+        return False
+
+    return provider_config.auth_type != "api_key"
+
+
 def _honcho_is_configured_for_doctor() -> bool:
     """Return True when Honcho is configured, even if this process has no active session."""
     try:
@@ -251,7 +290,15 @@ def run_doctor(args):
         
         # Check for common issues
         content = env_path.read_text()
-        if _has_provider_env_config(content):
+        config_for_provider_check = None
+        try:
+            from hermes_cli.config import load_config
+
+            config_for_provider_check = load_config()
+        except Exception:
+            config_for_provider_check = None
+
+        if _has_provider_env_config(content) or _has_non_env_provider_config(config_for_provider_check):
             check_ok("API key or custom endpoint configured")
         else:
             check_warn(f"No API key found in {_DHH}/.env")

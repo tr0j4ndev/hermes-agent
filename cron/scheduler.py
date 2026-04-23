@@ -16,6 +16,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 
 # fcntl is Unix-only; on Windows use msvcrt for file locking
 try:
@@ -89,6 +90,44 @@ _hermes_home = get_hermes_home()
 # File-based lock prevents concurrent ticks from gateway + daemon + systemd timer
 _LOCK_DIR = _hermes_home / "cron"
 _LOCK_FILE = _LOCK_DIR / ".tick.lock"
+
+
+def _ensure_bundled_skills_for_cron() -> None:
+    """Best-effort seed of bundled skills for standalone cron execution.
+
+    Gateway and chat entrypoints already sync bundled skills on startup, but
+    direct ``tick()`` / ``run_job()`` callers may operate on a fresh
+    ``HERMES_HOME`` that only has config and cron state. In that case, sync the
+    bundled skills once before resolving any skill-backed cron job prompts.
+    """
+    skills_dir = get_hermes_home() / "skills"
+    manifest_file = skills_dir / ".bundled_manifest"
+
+    if manifest_file.exists():
+        return
+
+    if skills_dir.exists():
+        try:
+            if any(skills_dir.rglob("SKILL.md")):
+                return
+        except OSError:
+            pass
+
+    try:
+        from tools.skills_sync import sync_skills
+
+        result = sync_skills(quiet=True)
+        copied = len(result.get("copied", []))
+        updated = len(result.get("updated", []))
+        if copied or updated:
+            logger.info(
+                "Cron scheduler synced bundled skills into %s (+%d, ↑%d)",
+                skills_dir,
+                copied,
+                updated,
+            )
+    except Exception:
+        logger.debug("Cron scheduler could not sync bundled skills", exc_info=True)
 
 
 def _resolve_origin(job: dict) -> Optional[dict]:
@@ -654,6 +693,7 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
     skill_names = [str(name).strip() for name in skills if str(name).strip()]
     if not skill_names:
         return prompt
+    _ensure_bundled_skills_for_cron()
 
     from tools.skills_tool import skill_view
 
@@ -772,22 +812,20 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
 
         model = job.get("model") or os.getenv("HERMES_MODEL") or ""
 
-        # Load config.yaml for model, reasoning, prefill, toolsets, provider routing
+        # Load runtime config with profile inheritance (e.g. model from root config).
+        # Cron jobs run under profile HERMES_HOME, and many profiles intentionally
+        # omit a local `model` section to inherit from ~/.hermes/config.yaml.
         _cfg = {}
         try:
-            import yaml
-            _cfg_path = str(_hermes_home / "config.yaml")
-            if os.path.exists(_cfg_path):
-                with open(_cfg_path) as _f:
-                    _cfg = yaml.safe_load(_f) or {}
-                _model_cfg = _cfg.get("model", {})
-                if not job.get("model"):
-                    if isinstance(_model_cfg, str):
-                        model = _model_cfg
-                    elif isinstance(_model_cfg, dict):
-                        model = _model_cfg.get("default", model)
+            _cfg = load_config() or {}
+            _model_cfg = _cfg.get("model", {})
+            if not job.get("model"):
+                if isinstance(_model_cfg, str):
+                    model = _model_cfg
+                elif isinstance(_model_cfg, dict):
+                    model = _model_cfg.get("default", model)
         except Exception as e:
-            logger.warning("Job '%s': failed to load config.yaml, using defaults: %s", job_id, e)
+            logger.warning("Job '%s': failed to load runtime config, using defaults: %s", job_id, e)
 
         # Apply IPv4 preference if configured.
         try:
@@ -894,8 +932,15 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
         #
         # Uses the agent's built-in activity tracker (updated by
         # _touch_activity() on every tool call, API call, and stream delta).
-        _cron_timeout = float(os.getenv("HERMES_CRON_TIMEOUT", 600))
+        _cron_cfg = _cfg.get("cron", {}) if isinstance(_cfg.get("cron"), dict) else {}
+        _inactivity_default = _cron_cfg.get("inactivity_timeout_seconds", 600)
+        _cron_timeout = float(os.getenv("HERMES_CRON_TIMEOUT", _inactivity_default))
         _cron_inactivity_limit = _cron_timeout if _cron_timeout > 0 else None
+        # Optional absolute wall-clock timeout to guard against hangs that still
+        # emit low-level stream activity and therefore never trip inactivity checks.
+        _hard_default = _cron_cfg.get("hard_timeout_seconds", 0)
+        _hard_timeout = float(os.getenv("HERMES_CRON_HARD_TIMEOUT", _hard_default))
+        _cron_hard_limit = _hard_timeout if _hard_timeout > 0 else None
         _POLL_INTERVAL = 5.0
         _cron_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         # Preserve scheduler-scoped ContextVar state (for example skill-declared
@@ -903,10 +948,11 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
         # thread used for inactivity timeout monitoring.
         _cron_context = contextvars.copy_context()
         _cron_future = _cron_pool.submit(_cron_context.run, agent.run_conversation, prompt)
-        _inactivity_timeout = False
+        _timeout_reason = None
+        _run_started_at = time.monotonic()
         try:
-            if _cron_inactivity_limit is None:
-                # Unlimited — just wait for the result.
+            if _cron_inactivity_limit is None and _cron_hard_limit is None:
+                # Unlimited and no hard cap — just wait for the result.
                 result = _cron_future.result()
             else:
                 result = None
@@ -917,6 +963,11 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
                     if done:
                         result = _cron_future.result()
                         break
+                    if _cron_hard_limit is not None:
+                        _elapsed = time.monotonic() - _run_started_at
+                        if _elapsed >= _cron_hard_limit:
+                            _timeout_reason = "hard"
+                            break
                     # Agent still running — check inactivity.
                     _idle_secs = 0.0
                     if hasattr(agent, "get_activity_summary"):
@@ -925,8 +976,8 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
                             _idle_secs = _act.get("seconds_since_activity", 0.0)
                         except Exception:
                             pass
-                    if _idle_secs >= _cron_inactivity_limit:
-                        _inactivity_timeout = True
+                    if _cron_inactivity_limit is not None and _idle_secs >= _cron_inactivity_limit:
+                        _timeout_reason = "inactivity"
                         break
         except Exception:
             _cron_pool.shutdown(wait=False, cancel_futures=True)
@@ -934,7 +985,7 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
         finally:
             _cron_pool.shutdown(wait=False, cancel_futures=True)
 
-        if _inactivity_timeout:
+        if _timeout_reason:
             # Build diagnostic summary from the agent's activity tracker.
             _activity = {}
             if hasattr(agent, "get_activity_summary"):
@@ -948,15 +999,35 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
             _iter_n = _activity.get("api_call_count", 0)
             _iter_max = _activity.get("max_iterations", 0)
 
-            logger.error(
-                "Job '%s' idle for %.0fs (inactivity limit %.0fs) "
-                "| last_activity=%s | iteration=%s/%s | tool=%s",
-                job_name, _secs_ago, _cron_inactivity_limit,
-                _last_desc, _iter_n, _iter_max,
-                _cur_tool or "none",
-            )
+            if _timeout_reason == "hard":
+                _elapsed = int(time.monotonic() - _run_started_at)
+                logger.error(
+                    "Job '%s' exceeded hard timeout (%ss elapsed, limit %.0fs) "
+                    "| last_activity=%s | iteration=%s/%s | tool=%s",
+                    job_name, _elapsed, _cron_hard_limit,
+                    _last_desc, _iter_n, _iter_max,
+                    _cur_tool or "none",
+                )
+            else:
+                logger.error(
+                    "Job '%s' idle for %.0fs (inactivity limit %.0fs) "
+                    "| last_activity=%s | iteration=%s/%s | tool=%s",
+                    job_name, _secs_ago, _cron_inactivity_limit,
+                    _last_desc, _iter_n, _iter_max,
+                    _cur_tool or "none",
+                )
             if hasattr(agent, "interrupt"):
-                agent.interrupt("Cron job timed out (inactivity)")
+                if _timeout_reason == "hard":
+                    agent.interrupt("Cron job timed out (hard timeout)")
+                else:
+                    agent.interrupt("Cron job timed out (inactivity)")
+            if _timeout_reason == "hard":
+                _elapsed = int(time.monotonic() - _run_started_at)
+                raise TimeoutError(
+                    f"Cron job '{job_name}' exceeded hard timeout "
+                    f"after {_elapsed}s (limit {int(_cron_hard_limit)}s) "
+                    f"— last activity: {_last_desc}"
+                )
             raise TimeoutError(
                 f"Cron job '{job_name}' idle for "
                 f"{int(_secs_ago)}s (limit {int(_cron_inactivity_limit)}s) "
